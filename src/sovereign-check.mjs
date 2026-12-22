@@ -1,32 +1,200 @@
 /**
  * multie — Sovereign Integral & Security Invariant Guard
- * Enforces zero permission-bypass flags, non-collusion (Jaccard token overlap),
+ * Enforces a per-CLI flag allowlist, non-collusion (Jaccard token overlap),
  * and verifiable 4-stage epistemic triad synthesis.
  */
 
-const FORBIDDEN_PATTERNS = [
-  /dangerously-skip/i,
-  /always-approve/i,
-  /(?:^|\s|=)--?yolo(?:\s|$)/i,
-  /bypass[_-]?permissions/i,
-  /no-sandbox/i
-];
+const SAFE_PROMPT_FILE_PATH = /^(?:[A-Za-z]:[\\/]|\/|\.{1,2}[\\/]|[A-Za-z0-9._-])[^\0\r\n]*$/;
 
 /**
- * Hard invariant: local CLIs must never be spawned with permission-bypass flags.
+ * Strict per-CLI allowlist. Unknown flags, unexpected values, and flag-like
+ * positionals are rejected. `agy` additionally requires `--mode plan`.
+ */
+export const CLI_FLAG_ALLOWLIST = Object.freeze({
+  claude: Object.freeze({
+    switches: Object.freeze(["-p", "--bare", "--no-session-persistence"]),
+    values: Object.freeze({
+      "--tools": Object.freeze({
+        pattern: /^$/,
+        description: "exakt leerer String (alle Tools deaktiviert)"
+      })
+    }),
+    maxPositionals: 0,
+    required: Object.freeze([])
+  }),
+  grok: Object.freeze({
+    switches: Object.freeze([
+      "-p",
+      "--no-auto-update",
+      "--no-memory",
+      "--no-subagents",
+      "--no-plan",
+      "--disable-web-search"
+    ]),
+    values: Object.freeze({
+      "--tools": Object.freeze({
+        pattern: /^$/,
+        description: "exakt leerer String (alle Tools deaktiviert)"
+      }),
+      "--prompt-file": Object.freeze({
+        pattern: SAFE_PROMPT_FILE_PATH,
+        description: "Dateipfad ohne führendes '-' und ohne Steuerzeichen"
+      })
+    }),
+    maxPositionals: 0,
+    required: Object.freeze([])
+  }),
+  agy: Object.freeze({
+    switches: Object.freeze(["-p", "--disable-slash-commands"]),
+    values: Object.freeze({
+      "--mode": Object.freeze({
+        pattern: /^plan$/,
+        description: "ausschließlich der Wert plan"
+      })
+    }),
+    maxPositionals: 1,
+    required: Object.freeze([{ flag: "--mode", value: "plan" }])
+  })
+});
+
+function veto(message) {
+  throw new Error(`[SECURITY_VETO] ${message}`);
+}
+
+function looksLikeFlag(text) {
+  const trimmed = String(text).trim();
+  return trimmed.startsWith("-");
+}
+
+function assertCleanArg(text, cli, { allowNewlines = false } = {}) {
+  if (text.includes("\0")) {
+    veto(`Ungültiges Argument für CLI "${cli}": NUL-Bytes sind verboten.`);
+  }
+  if (!allowNewlines && /[\r\n]/.test(text)) {
+    veto(`Ungültiges Argument für CLI "${cli}": Zeilenumbrüche sind in Flags verboten.`);
+  }
+}
+
+function consumeValueFlag(cli, spec, flag, inlineValue, args, index) {
+  const rule = spec.values[flag];
+  let value;
+  let nextIndex = index;
+
+  if (inlineValue !== null) {
+    value = inlineValue;
+  } else {
+    if (index + 1 >= args.length) {
+      veto(`CLI "${cli}": Flag "${flag}" benötigt einen Wert.`);
+    }
+    value = String(args[index + 1]);
+    if (looksLikeFlag(value) && value !== "") {
+      veto(
+        `CLI "${cli}": Flag "${flag}" darf keinen Flag-Wert "${value}" erhalten.`
+      );
+    }
+    nextIndex = index + 1;
+  }
+
+  assertCleanArg(value, cli);
+  if (!rule.pattern.test(value)) {
+    veto(
+      `CLI "${cli}": Wert "${value}" für "${flag}" ist nicht erlaubt (${rule.description}).`
+    );
+  }
+  return { value, nextIndex };
+}
+
+/**
+ * Hard invariant: local CLIs may only be spawned with explicitly allowlisted flags.
+ * @param {string} cli
  * @param {string[]} args
  */
-export function assertSafeArgs(args = []) {
-  for (const arg of args) {
-    const text = String(arg);
-    for (const pattern of FORBIDDEN_PATTERNS) {
-      if (pattern.test(text)) {
-        throw new Error(
-          `[SECURITY_VETO] Verbotenes Berechtigungs-Bypass-Flag blockiert: "${text}"`
-        );
+export function assertSafeArgs(cli, args = []) {
+  if (Array.isArray(cli)) {
+    veto("CLI-Identität fehlt: assertSafeArgs(cli, args) mit Allowlist je CLI ist Pflicht.");
+  }
+
+  const cliId = String(cli || "").trim();
+  const spec = CLI_FLAG_ALLOWLIST[cliId];
+  if (!spec) {
+    veto(`Unbekannte CLI "${cliId}": keine Allowlist definiert.`);
+  }
+  if (!Array.isArray(args)) {
+    veto(`CLI "${cliId}": Argumente müssen ein Array sein.`);
+  }
+
+  const seen = new Set();
+  const observedValues = new Map();
+  let positionals = 0;
+
+  for (let i = 0; i < args.length; i++) {
+    const text = String(args[i]);
+
+    if (text === "--") {
+      veto(`CLI "${cliId}": Options-Terminator "--" ist nicht erlaubt.`);
+    }
+
+    if (looksLikeFlag(text)) {
+      assertCleanArg(text, cliId);
+      if (text !== text.trim()) {
+        veto(`CLI "${cliId}": Flag "${text}" enthält führende oder folgende Leerzeichen.`);
       }
+
+      let flag = text;
+      let inlineValue = null;
+      if (text.startsWith("--") && text.includes("=")) {
+        const eq = text.indexOf("=");
+        flag = text.slice(0, eq);
+        inlineValue = text.slice(eq + 1);
+      }
+
+      if (seen.has(flag)) {
+        veto(`CLI "${cliId}": Flag "${flag}" darf nur einmal vorkommen.`);
+      }
+
+      if (spec.switches.includes(flag)) {
+        if (inlineValue !== null) {
+          veto(`CLI "${cliId}": Schalter "${flag}" akzeptiert keinen Wert.`);
+        }
+        seen.add(flag);
+        continue;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(spec.values, flag)) {
+        const consumed = consumeValueFlag(cliId, spec, flag, inlineValue, args, i);
+        seen.add(flag);
+        observedValues.set(flag, consumed.value);
+        i = consumed.nextIndex;
+        continue;
+      }
+
+      veto(`CLI "${cliId}": Flag "${text}" steht nicht auf der Allowlist.`);
+    }
+
+    assertCleanArg(text, cliId, { allowNewlines: true });
+    if (text !== text.trim() && looksLikeFlag(text.trim())) {
+      veto(`CLI "${cliId}": Flag-Injection über Leerzeichen blockiert: "${text}".`);
+    }
+    if (spec.maxPositionals === 0) {
+      veto(`CLI "${cliId}": Positionsargumente sind nicht erlaubt: "${text}".`);
+    }
+    if (looksLikeFlag(text) || text.trim() === "") {
+      veto(`CLI "${cliId}": Positionsargument "${text}" ist ungültig.`);
+    }
+    positionals += 1;
+    if (positionals > spec.maxPositionals) {
+      veto(`CLI "${cliId}": zu viele Positionsargumente.`);
     }
   }
+
+  for (const req of spec.required) {
+    if (!seen.has(req.flag) || observedValues.get(req.flag) !== req.value) {
+      veto(
+        `CLI "${cliId}": verbindliches Flag "${req.flag} ${req.value}" fehlt oder hat einen anderen Wert.`
+      );
+    }
+  }
+
   return true;
 }
 

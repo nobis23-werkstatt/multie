@@ -21,7 +21,7 @@ Statt fremden Wrappern deine Zugangsdaten anzuvertrauen oder riesige Frameworks 
    - **`agy`** (Architektur & Invarianten) und **`grok`** (laterale Gegenhypothesen) laufen gleichzeitig (`Promise.all`), danach synthetisiert **`claude`** beide Ströme.
 3. **Zero-Bloat & harte Sicherheits-Invarianten (`efficient++`)**
    - Alle drei CLIs laufen ohne Tool-/Hook-/Plugin-Ballast (`--bare`, `--tools ""`, `--mode plan`).
-   - **Kein Dateischreibrecht für Sub-Prozesse:** Berechtigungs-Bypässe wie `--dangerously-skip-permissions`, `--always-approve` oder `--yolo` werden durch `assertSafeArgs()` hart mit `SECURITY_VETO` blockiert.
+   - **Kein Dateischreibrecht für Sub-Prozesse:** `assertSafeArgs()` prüft jede CLI gegen eine strikte Flag-Allowlist. Unbekannte Flags, Bypass-Schalter (`--dangerously-skip-permissions`, `--always-approve`, `--yolo`, `--allowedTools`, `--permission-mode`) und jeder `agy`-Lauf ohne `--mode plan` enden mit `SECURITY_VETO`.
    - **Windows-sichere Übergabe:** Mehrzeilige Prompts mit Anführungszeichen oder `%` laufen über UTF-8-Stdin bzw. BOM-freie Temp-Dateien statt über kaputtes `cmd.exe`-Quoting.
 
 ---

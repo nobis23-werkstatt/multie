@@ -34,6 +34,115 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
   Write-Warning "Bitte PowerShell 7+ ('pwsh') verwenden! Windows PowerShell 5.1 beschädigt mehrzeilige Argumente mit Anführungszeichen."
 }
 
+function Assert-SafeCliArgs {
+  param(
+    [Parameter(Mandatory)][ValidateSet("claude", "grok", "agy")][string]$Cli,
+    [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$CliArgs
+  )
+
+  $allow = @{
+    claude = @{
+      Switches = @("-p", "--bare", "--no-session-persistence")
+      Values   = @{ "--tools" = { param($v) $v -eq "" } }
+      MaxPos   = 0
+      RequirePlan = $false
+    }
+    grok = @{
+      Switches = @("-p", "--no-auto-update", "--no-memory", "--no-subagents", "--no-plan", "--disable-web-search")
+      Values   = @{
+        "--tools" = { param($v) $v -eq "" }
+        "--prompt-file" = { param($v) ($v -notmatch '[\r\n\0]') -and ($v -notmatch '^\s*-') -and ($v.Length -gt 0) }
+      }
+      MaxPos   = 0
+      RequirePlan = $false
+    }
+    agy = @{
+      Switches = @("-p", "--disable-slash-commands")
+      Values   = @{ "--mode" = { param($v) $v -eq "plan" } }
+      MaxPos   = 1
+      RequirePlan = $true
+    }
+  }
+
+  $spec = $allow[$Cli]
+  $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+  $modeValue = $null
+  $positionals = 0
+
+  for ($i = 0; $i -lt $CliArgs.Count; $i++) {
+    $text = [string]$CliArgs[$i]
+    if ($text.Contains([char]0)) {
+      throw "[SECURITY_VETO] Ungültiges Argument für CLI `"$Cli`": NUL-Bytes sind verboten."
+    }
+    if ($text -eq "--") {
+      throw "[SECURITY_VETO] CLI `"$Cli`": Options-Terminator `"--`" ist nicht erlaubt."
+    }
+
+    $trimmed = $text.Trim()
+    if ($trimmed.StartsWith("-")) {
+      if ($text -match '[\r\n]') {
+        throw "[SECURITY_VETO] Ungültiges Argument für CLI `"$Cli`": Zeilenumbrüche sind in Flags verboten."
+      }
+      if ($text -ne $trimmed) {
+        throw "[SECURITY_VETO] CLI `"$Cli`": Flag `"$text`" enthält führende oder folgende Leerzeichen."
+      }
+      $flag = $text
+      $inline = $null
+      if ($text.StartsWith("--") -and $text.Contains("=")) {
+        $eq = $text.IndexOf("=")
+        $flag = $text.Substring(0, $eq)
+        $inline = $text.Substring($eq + 1)
+      }
+      if (-not $seen.Add($flag)) {
+        throw "[SECURITY_VETO] CLI `"$Cli`": Flag `"$flag`" darf nur einmal vorkommen."
+      }
+      if ($spec.Switches -contains $flag) {
+        if ($null -ne $inline) {
+          throw "[SECURITY_VETO] CLI `"$Cli`": Schalter `"$flag`" akzeptiert keinen Wert."
+        }
+        continue
+      }
+      if ($spec.Values.ContainsKey($flag)) {
+        if ($null -ne $inline) {
+          $value = $inline
+        }
+        else {
+          if ($i + 1 -ge $CliArgs.Count) {
+            throw "[SECURITY_VETO] CLI `"$Cli`": Flag `"$flag`" benötigt einen Wert."
+          }
+          $value = [string]$CliArgs[$i + 1]
+          if ($value.Trim().StartsWith("-") -and $value -ne "") {
+            throw "[SECURITY_VETO] CLI `"$Cli`": Flag `"$flag`" darf keinen Flag-Wert `"$value`" erhalten."
+          }
+          $i++
+        }
+        $ok = & $spec.Values[$flag] $value
+        if (-not $ok) {
+          throw "[SECURITY_VETO] CLI `"$Cli`": Wert `"$value`" für `"$flag`" ist nicht erlaubt."
+        }
+        if ($flag -eq "--mode") { $modeValue = $value }
+        continue
+      }
+      throw "[SECURITY_VETO] CLI `"$Cli`": Flag `"$text`" steht nicht auf der Allowlist."
+    }
+
+    if ($spec.MaxPos -eq 0) {
+      throw "[SECURITY_VETO] CLI `"$Cli`": Positionsargumente sind nicht erlaubt: `"$text`"."
+    }
+    if ($trimmed.StartsWith("-") -or $trimmed -eq "") {
+      throw "[SECURITY_VETO] CLI `"$Cli`": Positionsargument `"$text`" ist ungültig."
+    }
+    $positionals++
+    if ($positionals -gt $spec.MaxPos) {
+      throw "[SECURITY_VETO] CLI `"$Cli`": zu viele Positionsargumente."
+    }
+  }
+
+  if ($spec.RequirePlan -and $modeValue -ne "plan") {
+    throw "[SECURITY_VETO] CLI `"$Cli`": verbindliches Flag `"--mode plan`" fehlt oder hat einen anderen Wert."
+  }
+}
+
 function Invoke-LocalAgent {
   param(
     [Parameter(Mandatory)][ValidateSet("claude", "grok", "agy")][string]$Agent,
@@ -60,15 +169,21 @@ function Invoke-LocalAgent {
     $out = $null
     switch ($Agent) {
       "claude" {
+        $claudeArgs = @("-p", "--bare", "--no-session-persistence", "--tools", "")
+        Assert-SafeCliArgs -Cli claude -CliArgs $claudeArgs
         $out = Get-Content -LiteralPath $tmp -Raw -Encoding utf8 |
-          claude -p --bare --no-session-persistence --tools ""
+          claude @claudeArgs
       }
       "grok" {
-        $out = grok --no-auto-update --no-memory --no-subagents --no-plan --disable-web-search --tools "" --prompt-file $tmp
+        $grokArgs = @("--no-auto-update", "--no-memory", "--no-subagents", "--no-plan", "--disable-web-search", "--tools", "", "--prompt-file", $tmp)
+        Assert-SafeCliArgs -Cli grok -CliArgs $grokArgs
+        $out = grok @grokArgs
       }
       "agy" {
         $rawPrompt = Get-Content -LiteralPath $tmp -Raw -Encoding utf8
-        $out = agy -p --disable-slash-commands --mode plan $rawPrompt
+        $agyArgs = @("-p", "--disable-slash-commands", "--mode", "plan", $rawPrompt)
+        Assert-SafeCliArgs -Cli agy -CliArgs $agyArgs
+        $out = agy @agyArgs
       }
     }
 

@@ -48,13 +48,16 @@ node bin/multie.mjs parallel "Entwirf einen latenzfreien 4-Pol-Dioden-Ladder-Fil
 ### B. Direkt in PowerShell 7 (`pwsh`)
 
 > **Wichtig unter Windows:** Immer **PowerShell 7 (`pwsh`)** statt dem alten Windows PowerShell 5.1 verwenden (`winget install Microsoft.PowerShell`), damit mehrzeilige Prompts und UTF-8-Sonderzeichen sauber übergeben werden.
+>
+> `scripts/orchestra.ps1` ist ein dünner Wrapper um `node bin/multie.mjs`. Node.js (`≥ 18`) muss installiert sein. Sicherheits-Veto (`assertSafeArgs` / `SECURITY_VETO`) und das Jaccard-Gate (`si-algo`) laufen dadurch auf demselben Pfad wie die Node-CLI. Exit-Codes: `0` Erfolg, `1` Fehler/`SECURITY_VETO`, `2` Gate `VETO_REJECT`.
 
 ```powershell
 # 1. Antwort- und Pipe-Test für alle drei CLIs (oder mit -DryRun trocken prüfen)
 pwsh ./scripts/orchestra.ps1 -Mode Ping -DryRun
 pwsh ./scripts/orchestra.ps1 -Mode Ping
 
-# 2. 4-Stufen-Debatte starten (legt automatisch runs/orchestra-YYYYMMDD-HHMMSS.md an)
+# 2. 4-Stufen-Debatte inkl. si-algo-Gate (legt automatisch runs/orchestra-….md an)
+pwsh ./scripts/orchestra.ps1 -Mode Debate -DryRun -Aufgabe "Würde ein Air-Gap mit Kill-Switch RSI sicher machen?"
 pwsh ./scripts/orchestra.ps1 -Mode Debate -Aufgabe "Würde ein Air-Gap mit Kill-Switch RSI sicher machen?"
 
 # 3. Struktur + Gegenkritik zusammenführen
@@ -79,12 +82,12 @@ pwsh ./scripts/orchestra.ps1 -Mode Parallel -Aufgabe "Wie bauen wir Prepaid Worl
 ```text
 multie/
 ├── bin/
-│   └── multie.mjs             # Plattformübergreifende CLI (doctor, debate, parallel, compare)
+│   └── multie.mjs             # Plattformübergreifende CLI (doctor, ping, debate, parallel, compare)
 ├── src/
 │   ├── orchestrator.mjs       # Zero-Bloat Prozess-Runner, SHA-256-Cache & Markdown-Protokolle
 │   └── sovereign-check.mjs    # Sicherheits-Veto (assertSafeArgs) & si-algo Jaccard-Triaden-Gate
 ├── scripts/
-│   └── orchestra.ps1          # Eigenständiges PowerShell-7-Orchester (Debate, Parallel, Ping)
+│   └── orchestra.ps1          # Dünner PowerShell-7-Wrapper um bin/multie.mjs (Debate, Parallel, Ping)
 ├── docs/
 │   └── index.html             # Interaktive 0-€-Werkbank & Befehls-Generator (GitHub Pages)
 ├── test/

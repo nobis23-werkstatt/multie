@@ -3,8 +3,12 @@ import {
   ECOSYSTEM_MATRIX,
   discoverAgents,
   runDebate,
-  runParallel
+  runParallel,
+  runPing
 } from "../src/orchestrator.mjs";
+
+const EXIT_ERROR = 1;
+const EXIT_GATE_VETO = 2;
 
 function parseCli(argv) {
   const flags = {
@@ -12,6 +16,7 @@ function parseCli(argv) {
     json: false,
     useCache: true,
     outFile: null,
+    outDir: null,
     timeoutMs: 120_000
   };
   const positional = [];
@@ -22,6 +27,7 @@ function parseCli(argv) {
     else if (arg === "--json") flags.json = true;
     else if (arg === "--no-cache") flags.useCache = false;
     else if (arg === "--out" && argv[i + 1]) flags.outFile = argv[++i];
+    else if (arg === "--out-dir" && argv[i + 1]) flags.outDir = argv[++i];
     else if (arg === "--timeout" && argv[i + 1]) flags.timeoutMs = Number(argv[++i]) * 1000;
     else if (arg === "-h" || arg === "--help") flags.help = true;
     else positional.push(arg);
@@ -34,6 +40,7 @@ function printHelp() {
 
 Verwendung:
   node bin/multie.mjs doctor                         Prüft lokale CLIs (claude, grok, agy) & Zero-Bloat-Flags
+  node bin/multie.mjs ping     [Optionen]            Antwort- und Pipe-Test aller drei CLIs
   node bin/multie.mjs compare                        Vergleicht Orchestrierungs-Ansätze (multie, Claw, Orca, MCP)
   node bin/multie.mjs debate   [Optionen] "<Aufgabe>"  4-Stufen-Triade (Entwurf -> Syzygos -> Prüfer -> Synthese)
   node bin/multie.mjs parallel [Optionen] "<Aufgabe>"  Parallel-Blitz (AGY || Grok -> Claude Synthese)
@@ -42,9 +49,21 @@ Optionen:
   --dry-run        Deterministische Simulation ohne lokale CLI-Aufrufe (0,00 €)
   --no-cache       SHA-256 Runden-Cache überspringen
   --out <Pfad>     Markdown-Protokoll in eigene Datei schreiben
+  --out-dir <Ordner>  Markdown-Protokoll in dieses Verzeichnis schreiben (Standard: runs)
   --timeout <Sek>  Zeitlimit pro Agent (Standard: 120)
   --json           Maschinenlesbare JSON-Ausgabe
+
+Exit-Codes:
+  0  Erfolg (inkl. SOVEREIGN_COMMIT / NEEDS_SHARPENING)
+  1  Laufzeit-, Nutzungs- oder SECURITY_VETO-Fehler
+  2  Gate VETO_REJECT (Echo-Kammer / unvollständige Triade)
 `);
+}
+
+function applyGateExit(result) {
+  if (result?.gate?.decision === "VETO_REJECT") {
+    process.exitCode = EXIT_GATE_VETO;
+  }
 }
 
 async function main() {
@@ -72,6 +91,19 @@ async function main() {
     return;
   }
 
+  if (command === "ping") {
+    const res = await runPing(flags);
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log("=== multie Ping-Check (Claude × Grok × AGY) ===");
+    for (const row of res.results) {
+      console.log(`  [${row.agent}] -> [${row.output}]`);
+    }
+    return;
+  }
+
   if (command === "compare") {
     if (flags.json) {
       console.log(JSON.stringify(ECOSYSTEM_MATRIX, null, 2));
@@ -90,6 +122,7 @@ async function main() {
   if (command === "debate" || command === "parallel") {
     const runner = command === "debate" ? runDebate : runParallel;
     const res = await runner(task, flags);
+    applyGateExit(res);
     if (flags.json) {
       console.log(JSON.stringify(res, null, 2));
       return;
@@ -106,5 +139,5 @@ async function main() {
 
 main().catch((err) => {
   console.error(`[multie Fehler] ${err.message}`);
-  process.exit(1);
+  process.exit(EXIT_ERROR);
 });

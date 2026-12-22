@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { assertSafeArgs, evaluateTriad } from "./sovereign-check.mjs";
 
 /**
@@ -296,10 +296,17 @@ function cacheKey(mode, task, dryRun) {
     .slice(0, 24);
 }
 
-function writeRunLog(result, outFile) {
-  const runsDir = join(process.cwd(), "runs");
+function resolveOutTarget(outFile, outDir) {
+  if (outFile) return outFile;
+  const runsDir = outDir
+    ? (isAbsolute(outDir) ? outDir : join(process.cwd(), outDir))
+    : join(process.cwd(), "runs");
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const target = outFile || join(runsDir, `orchestra-${stamp}.md`);
+  return join(runsDir, `orchestra-${stamp}.md`);
+}
+
+function writeRunLog(result, outFile, outDir) {
+  const target = resolveOutTarget(outFile, outDir);
   mkdirSync(dirname(target), { recursive: true });
 
   const md = [
@@ -334,7 +341,7 @@ function writeRunLog(result, outFile) {
  * 4-Stage Sequential Epistemic Triad:
  * Claude (Draft) -> Grok (Syzygos Critique) -> AGY (Independent Audit) -> Claude (Synthesis)
  */
-export async function runDebate(task, { dryRun = false, useCache = true, outFile = null, timeoutMs = 120_000 } = {}) {
+export async function runDebate(task, { dryRun = false, useCache = true, outFile = null, outDir = null, timeoutMs = 120_000 } = {}) {
   const cleanTask = String(task || "").trim();
   if (!cleanTask) throw new Error("Aufgabe darf nicht leer sein.");
 
@@ -390,7 +397,7 @@ export async function runDebate(task, { dryRun = false, useCache = true, outFile
     gate
   };
 
-  result.logFile = writeRunLog(result, outFile);
+  result.logFile = writeRunLog(result, outFile, outDir);
   if (useCache) {
     mkdirSync(cacheDir, { recursive: true });
     writeFileSync(cachedPath, JSON.stringify(result, null, 2), "utf8");
@@ -399,11 +406,39 @@ export async function runDebate(task, { dryRun = false, useCache = true, outFile
 }
 
 /**
+ * Ping all three local CLIs through the same safe invoke path as debate/parallel.
+ */
+export async function runPing({ dryRun = false, timeoutMs = 120_000 } = {}) {
+  const results = [];
+  for (const agentId of ["claude", "grok", "agy"]) {
+    const profile = AGENT_PROFILES[agentId];
+    assertSafeArgs(profile.args);
+    if (dryRun) {
+      results.push({
+        agent: agentId,
+        stage: "ping",
+        durationMs: 1,
+        output: `PONG (${agentId} dry-run)`,
+        dryRun: true
+      });
+      continue;
+    }
+    const res = await invokeAgent(
+      agentId,
+      "Antworte exakt und nur mit dem Wort: PONG",
+      { dryRun: false, stage: "ping", task: "ping", timeoutMs }
+    );
+    results.push(res);
+  }
+  return { mode: "ping", dryRun, results };
+}
+
+/**
  * Parallel Blitz Mode:
  * AGY (Structure & Verification) + Grok (Lateral Critique) run concurrently via Promise.all,
  * then Claude synthesizes both streams into the gated output.
  */
-export async function runParallel(task, { dryRun = false, useCache = true, outFile = null, timeoutMs = 120_000 } = {}) {
+export async function runParallel(task, { dryRun = false, useCache = true, outFile = null, outDir = null, timeoutMs = 120_000 } = {}) {
   const cleanTask = String(task || "").trim();
   if (!cleanTask) throw new Error("Aufgabe darf nicht leer sein.");
 
@@ -463,7 +498,7 @@ export async function runParallel(task, { dryRun = false, useCache = true, outFi
     gate
   };
 
-  result.logFile = writeRunLog(result, outFile);
+  result.logFile = writeRunLog(result, outFile, outDir);
   if (useCache) {
     mkdirSync(cacheDir, { recursive: true });
     writeFileSync(cachedPath, JSON.stringify(result, null, 2), "utf8");

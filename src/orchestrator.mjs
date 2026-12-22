@@ -100,7 +100,7 @@ export function resolveBinary(binName) {
  */
 export function discoverAgents() {
   return Object.values(AGENT_PROFILES).map((profile) => {
-    assertSafeArgs(profile.args);
+    assertSafeArgs(profile.id, profile.args);
     const resolvedPath = resolveBinary(profile.bin);
     return {
       id: profile.id,
@@ -164,7 +164,7 @@ export async function invokeAgent(agentId, prompt, { dryRun = false, stage = "dr
   if (!profile) {
     throw new Error(`Unbekannter Agent: "${agentId}"`);
   }
-  assertSafeArgs(profile.args);
+  assertSafeArgs(agentId, profile.args);
 
   if (dryRun) {
     return {
@@ -215,7 +215,7 @@ export async function invokeAgent(agentId, prompt, { dryRun = false, stage = "dr
       finalArgs = [...profile.args, prompt];
     }
 
-    assertSafeArgs(finalArgs);
+    assertSafeArgs(agentId, finalArgs);
 
     const output = await new Promise((resolve, reject) => {
       const child = spawn(cmd, finalArgs, {

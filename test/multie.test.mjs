@@ -12,28 +12,126 @@ import {
   runParallel
 } from "../src/orchestrator.mjs";
 import {
+  CLI_FLAG_ALLOWLIST,
   assertSafeArgs,
   evaluateTriad,
   jaccardSimilarity
 } from "../src/sovereign-check.mjs";
 
-test("Security Invariant: alle Standard-Agentenprofile sind 100 % frei von Bypass-Flags", () => {
-  for (const profile of Object.values(AGENT_PROFILES)) {
-    assert.equal(assertSafeArgs(profile.args), true);
-    assert.ok(profile.args.includes("-p"), `${profile.id} nutzt Headless-Flag -p`);
-  }
+const STANDARD_ARGS = Object.freeze({
+  claude: ["-p", "--bare", "--no-session-persistence", "--tools", ""],
+  grok: [
+    "--no-auto-update",
+    "-p",
+    "--no-memory",
+    "--no-subagents",
+    "--no-plan",
+    "--disable-web-search",
+    "--tools",
+    ""
+  ],
+  grokPromptFile: [
+    "--no-auto-update",
+    "--no-memory",
+    "--no-subagents",
+    "--no-plan",
+    "--disable-web-search",
+    "--tools",
+    "",
+    "--prompt-file",
+    "/tmp/multie-grok-prompt.txt"
+  ],
+  agy: ["-p", "--disable-slash-commands", "--mode", "plan"],
+  agyWithPrompt: [
+    "-p",
+    "--disable-slash-commands",
+    "--mode",
+    "plan",
+    "Prüfe unabhängig und nüchtern die vorliegenden Kritikpunkte."
+  ]
 });
 
-test("Security Invariant: assertSafeArgs blockiert gefährliche Berechtigungs-Flags sofort", () => {
-  const forbiddenSamples = [
-    ["-p", "--dangerously" + "-skip-permissions"],
-    ["--always" + "-approve"],
-    ["--yo" + "lo"],
-    ["--mode", "bypass" + "Permissions"]
-  ];
-  for (const bad of forbiddenSamples) {
-    assert.throws(() => assertSafeArgs(bad), /SECURITY_VETO/);
+test("Security Invariant: alle Standard-Agentenprofile stehen auf der CLI-Allowlist", () => {
+  for (const profile of Object.values(AGENT_PROFILES)) {
+    assert.equal(assertSafeArgs(profile.id, profile.args), true);
+    assert.ok(profile.args.includes("-p"), `${profile.id} nutzt Headless-Flag -p`);
+    assert.ok(CLI_FLAG_ALLOWLIST[profile.id], `Allowlist für ${profile.id} fehlt`);
   }
+  assert.equal(assertSafeArgs("claude", STANDARD_ARGS.claude), true);
+  assert.equal(assertSafeArgs("grok", STANDARD_ARGS.grok), true);
+  assert.equal(assertSafeArgs("grok", STANDARD_ARGS.grokPromptFile), true);
+  assert.equal(assertSafeArgs("agy", STANDARD_ARGS.agy), true);
+  assert.equal(assertSafeArgs("agy", STANDARD_ARGS.agyWithPrompt), true);
+  assert.equal(assertSafeArgs("agy", ["-p", "--disable-slash-commands", "--mode=plan"]), true);
+  assert.equal(
+    assertSafeArgs("agy", [
+      "-p",
+      "--disable-slash-commands",
+      "--mode",
+      "plan",
+      "Mehrzeiliger Prompt:\nZeile 2 mit Details"
+    ]),
+    true
+  );
+});
+
+test("Security Invariant: assertSafeArgs blockiert Bypass-, Injektions- und Allowlist-Verletzungen", () => {
+  const cases = [
+    { cli: "claude", args: ["-p", "--dangerously-skip-permissions"], label: "claude --dangerously-skip-permissions" },
+    { cli: "claude", args: ["-p", "--allow-dangerously-skip-permissions"], label: "claude --allow-dangerously-skip-permissions" },
+    { cli: "claude", args: ["-p", "--permission-mode", "bypassPermissions"], label: "claude --permission-mode bypassPermissions" },
+    { cli: "claude", args: ["-p", "--permission-mode=bypassPermissions"], label: "claude --permission-mode=bypassPermissions" },
+    { cli: "claude", args: ["-p", "--allowedTools", "Bash,Edit"], label: "claude --allowedTools" },
+    { cli: "claude", args: ["-p", "--allowed-tools", "Bash"], label: "claude --allowed-tools" },
+    { cli: "claude", args: ["-p", "--tools", "Bash,Edit"], label: "claude --tools mit Tool-Liste" },
+    { cli: "claude", args: ["-p", "--bare", "--no-session-persistence", "--tools", "", "--yolo"], label: "claude unbekanntes --yolo" },
+    { cli: "claude", args: ["-p", "--bare", "eingeschleuster Prompt"], label: "claude Positionsargument" },
+    { cli: "grok", args: ["-p", "--always-approve"], label: "grok --always-approve" },
+    { cli: "grok", args: ["-p", "--always-approve=true"], label: "grok --always-approve=true" },
+    { cli: "grok", args: ["-p", "--yolo"], label: "grok --yolo" },
+    { cli: "grok", args: ["-p", "--yolo=1"], label: "grok --yolo=1" },
+    { cli: "grok", args: ["-p", "--permission-mode", "bypassPermissions"], label: "grok --permission-mode bypassPermissions" },
+    { cli: "grok", args: ["-p", "--dangerously-skip-permissions"], label: "grok --dangerously-skip-permissions" },
+    { cli: "grok", args: ["-p", "--allowedTools", "Bash"], label: "grok --allowedTools" },
+    { cli: "grok", args: ["--prompt-file", "--always-approve"], label: "grok Flag-Wert als Injection" },
+    { cli: "grok", args: ["--no-auto-update", "--tools", "Read"], label: "grok --tools mit Tool-Liste" },
+    { cli: "claude", args: ["-p", "--prompt-file", "/tmp/x"], label: "claude mit grok-Flag --prompt-file" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode", "auto"], label: "agy --mode auto" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode", "yolo"], label: "agy --mode yolo" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode=auto"], label: "agy --mode=auto" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode=yolo"], label: "agy --mode=yolo" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode", "accept-edits"], label: "agy --mode accept-edits" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands"], label: "agy ohne --mode plan" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode"], label: "agy --mode ohne Wert" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode", "plan", "--mode", "auto"], label: "agy doppeltes --mode" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode", "plan", "--dangerously-skip-permissions"], label: "agy --dangerously-skip-permissions" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode", "plan", "--always-approve"], label: "agy --always-approve" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode", "plan", "--yolo"], label: "agy --yolo" },
+    { cli: "agy", args: ["-p", "--mode", "plan", "--dangerously-skip-permissions"], label: "agy Prompt-Flag-Injection" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode", "plan", "--unknown-flag"], label: "agy unbekanntes Flag" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode", "PLAN"], label: "agy --mode PLAN" },
+    { cli: "agy", args: ["-p", "--disable-slash-commands", "--mode", "plan", "ok", "zweites positional"], label: "agy zweites Positionsargument" },
+    { cli: "claude", args: ["-p", " --yolo"], label: "claude Leerzeichen-Flag-Injection" },
+    { cli: "claude", args: ["-p", "--bare\n--dangerously-skip-permissions"], label: "claude Zeilenumbruch im Flag" },
+    { cli: "claude", args: ["-p", "--"], label: "claude Options-Terminator" },
+    { cli: "claude", args: ["-p", "--bare", "--bare"], label: "claude doppeltes --bare" },
+    { cli: "unknown", args: ["-p"], label: "unbekannte CLI" }
+  ];
+
+  for (const sample of cases) {
+    assert.throws(
+      () => assertSafeArgs(sample.cli, sample.args),
+      /SECURITY_VETO/,
+      sample.label
+    );
+  }
+
+  assert.throws(() => assertSafeArgs(STANDARD_ARGS.claude), /SECURITY_VETO/);
+  assert.throws(() => assertSafeArgs("", ["-p"]), /SECURITY_VETO/);
+  assert.throws(
+    () => assertSafeArgs("claude", ["-p", "--bare", "--no-session-persistence", "--tools"]),
+    /SECURITY_VETO/
+  );
 });
 
 test("Jaccard & Sovereign Gate erkennen Echo-Kammern und bestätigen echte Triaden", () => {

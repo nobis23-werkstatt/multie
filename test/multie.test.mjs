@@ -9,7 +9,8 @@ import {
   ECOSYSTEM_MATRIX,
   discoverAgents,
   runDebate,
-  runParallel
+  runParallel,
+  runPing
 } from "../src/orchestrator.mjs";
 import {
   assertSafeArgs,
@@ -108,17 +109,72 @@ test("discoverAgents meldet exakt drei Profile (claude, grok, agy)", () => {
   );
 });
 
-test("PowerShell 7 orchestra.ps1 DryRun funktioniert fehlerfrei (falls pwsh vorhanden)", () => {
+test("CLI ping --dry-run antwortet deterministisch für alle drei Agenten", async () => {
+  const ping = await runPing({ dryRun: true });
+  assert.equal(ping.results.length, 3);
+  assert.deepEqual(
+    ping.results.map((row) => row.output),
+    ["PONG (claude dry-run)", "PONG (grok dry-run)", "PONG (agy dry-run)"]
+  );
+
+  const cli = spawnSync(process.execPath, ["bin/multie.mjs", "ping", "--dry-run"], {
+    encoding: "utf8"
+  });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /PONG \(claude dry-run\)/);
+  assert.match(cli.stdout, /PONG \(grok dry-run\)/);
+  assert.match(cli.stdout, /PONG \(agy dry-run\)/);
+});
+
+test("CLI debate --dry-run liefert Gate SOVEREIGN_COMMIT und Exit-Code 0", () => {
+  const debate = spawnSync(
+    process.execPath,
+    [
+      "bin/multie.mjs",
+      "debate",
+      "--dry-run",
+      "--no-cache",
+      "Würde ein Air-Gap mit Kill-Switch RSI sicher machen?"
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(debate.status, 0, debate.stderr || debate.stdout);
+  assert.match(debate.stdout, /Gate: SOVEREIGN_COMMIT/);
+});
+
+test("PowerShell 7 orchestra.ps1 DryRun nutzt denselben Node-Gate-Pfad", () => {
   const checkPwsh = spawnSync("pwsh", ["--version"], { encoding: "utf8" });
-  if (checkPwsh.status !== 0) return; // skip cleanly if pwsh is absent on minimal runner
+  assert.equal(
+    checkPwsh.status,
+    0,
+    `pwsh muss verfügbar sein (PowerShell 7). ${checkPwsh.stderr || checkPwsh.error || ""}`
+  );
 
   const ping = spawnSync(
     "pwsh",
     ["-NoProfile", "-File", "scripts/orchestra.ps1", "-Mode", "Ping", "-DryRun"],
     { encoding: "utf8" }
   );
-  assert.equal(ping.status, 0, ping.stderr);
+  assert.equal(ping.status, 0, ping.stderr || ping.stdout);
   assert.match(ping.stdout, /PONG \(claude dry-run\)/);
   assert.match(ping.stdout, /PONG \(grok dry-run\)/);
   assert.match(ping.stdout, /PONG \(agy dry-run\)/);
+
+  const debate = spawnSync(
+    "pwsh",
+    [
+      "-NoProfile",
+      "-File",
+      "scripts/orchestra.ps1",
+      "-Mode",
+      "Debate",
+      "-DryRun",
+      "-NoCache",
+      "-Aufgabe",
+      "Würde ein Air-Gap mit Kill-Switch RSI sicher machen?"
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(debate.status, 0, debate.stderr || debate.stdout);
+  assert.match(debate.stdout, /Gate: SOVEREIGN_COMMIT/);
 });
